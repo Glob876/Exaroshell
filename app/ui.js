@@ -3,6 +3,8 @@
 const desktop = window.desktop;
 const main = document.querySelector('#main');
 const nav = document.querySelector('#nav');
+const sidebar = document.querySelector('#server-sidebar');
+const layout = document.querySelector('#layout');
 const topActions = document.querySelector('#top-actions');
 const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
@@ -11,6 +13,17 @@ const pages = {
   servers: 'Серверы', overview: 'Сервер', console: 'Консоль', logs: 'Журнал',
   options: 'Настройки сервера', software: 'ПО сервера', mods: 'Modrinth',
   files: 'Файлы', players: 'Игроки', billing: 'Кредиты', settings: 'Приложение',
+};
+const sectionIcons = {
+  overview: 'layout-dashboard', console: 'terminal', logs: 'scroll-text',
+  options: 'sliders-horizontal', software: 'layers', mods: 'puzzle',
+  files: 'folder', players: 'users', billing: 'coins', settings: 'settings',
+};
+const actionIcons = {
+  'Запустить': 'play', 'Остановить': 'square', 'Перезапустить': 'rotate-cw',
+  'Копировать': 'copy', 'Скопировать': 'copy', 'Обновить': 'refresh-cw',
+  'Создать сервер': 'plus', 'Новая папка': 'plus', 'Найти': 'search',
+  'Загрузить файл': 'upload', 'Скачать': 'download', 'Удалить сервер': 'trash',
 };
 const serverPages = ['overview', 'console', 'logs', 'options', 'software', 'mods', 'files', 'players'];
 const statuses = ['Выключен', 'Работает', 'Запускается', 'Останавливается', 'Перезапускается',
@@ -78,8 +91,22 @@ function errorText(error) {
   return String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': Error: /, '');
 }
 
-function button(text, action, className = '', disabled = false) {
-  const control = el('button', { type: 'button', text, class: className, disabled });
+function icon(name) {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  svg.setAttribute('class', 'button-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(namespace, 'use');
+  use.setAttribute('href', '#icon-' + name);
+  svg.append(use);
+  return svg;
+}
+
+function button(text, action, className = '', disabled = false, iconName = actionIcons[text]) {
+  const external = text.endsWith(' ↗');
+  const name = iconName ?? (external ? 'external-link' : null);
+  const control = el('button', { type: 'button', class: className, disabled },
+    name && icon(name), el('span', { text: external ? text.slice(0, -2) : text }));
   control.addEventListener('click', async () => {
     control.disabled = true;
     try { await action(); }
@@ -114,31 +141,49 @@ function form(action, ...children) {
   });
   return formNode;
 }
-const submit = text => el('button', { type: 'submit', text, class: 'primary' });
+const submit = text => el('button', { type: 'submit', class: 'primary' },
+  actionIcons[text] && icon(actionIcons[text]), el('span', { text }));
+
+const serverNavigation = new Map(serverPages.map(id => [id, button(pages[id], () => go(id), '', false, sectionIcons[id])]));
+const back = button('К серверам', () => go('servers'), 'back-button', false, 'arrow-left');
+const billing = button(pages.billing, () => go('billing'), '', false, sectionIcons.billing);
+const settings = button(pages.settings, () => go('settings'), '', false, sectionIcons.settings);
+const website = button('Сайт exaroton ↗', () => open('https://exaroton.com/'));
+const accountSummary = el('span', { class: 'muted account-summary' });
+nav.append(back, ...serverNavigation.values());
+topActions.append(accountSummary, billing, settings, website);
 
 function navigation() {
-  const items = connected ? ['servers', ...(server ? serverPages : []), 'billing', 'settings'] : ['settings'];
-  nav.replaceChildren(...items.map(id => {
-    const control = button(pages[id], () => go(id));
+  const showSidebar = connected && Boolean(server);
+  sidebar.hidden = !showSidebar;
+  layout.classList.toggle('with-sidebar', showSidebar);
+  accountSummary.hidden = !account;
+  accountSummary.textContent = account ? account.name + ' · ' + account.credits + ' кредитов' : '';
+  billing.hidden = !connected;
+  settings.hidden = !connected;
+  for (const [id, control] of [...serverNavigation, ['billing', billing], ['settings', settings]]) {
     if (page === id) control.setAttribute('aria-current', 'page');
-    return control;
-  }));
-  topActions.replaceChildren(
-    ...(account ? [el('span', { class: 'muted', text: account.name + ' · ' + account.credits + ' кредитов' })] : []),
-    button('Сайт exaroton ↗', () => open('https://exaroton.com/')),
-  );
+    else control.removeAttribute('aria-current');
+  }
 }
 
 function go(next) {
-  if (page !== next && next === 'files') filePath = '';
+  if (next === 'servers') {
+    server = null;
+    filePath = '';
+  } else if (page !== next && next === 'files') {
+    filePath = '';
+  }
+  const changed = page !== next || next === 'overview';
   page = next;
-  render();
-  main.focus();
+  render(true, changed);
+  main.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
 }
 
 function refresh() { render(false); }
 
-async function render(restartStream = true) {
+async function render(restartStream = true, animate = false) {
   const current = page;
   const s = server;
   navigation();
@@ -147,7 +192,7 @@ async function render(restartStream = true) {
     desktop.stream(serverPages.includes(current) ? s?.id : null, current, s?.status === 1)
       .catch(error => message(errorText(error), true));
   }
-  const frame = el('div', {}, el('h1', { text: current === 'overview' ? s.name : pages[current] }));
+  const frame = el('div', { class: animate ? 'page-enter' : '' }, el('h1', { text: current === 'overview' ? s.name : pages[current] }));
   if (serverPages.includes(current) && current !== 'overview') frame.append(p(s.address ?? s.name, 'muted'));
   view = frame;
   main.replaceChildren(frame);
@@ -195,7 +240,6 @@ async function mutate(action) {
 }
 
 async function settingsScreen(frame) {
-  const { canRemember } = await desktop.auth();
   if (connected) {
     frame.append(card(title('Аккаунт exaroton'), p(account?.name ?? 'Подключён'), button('Отключить', async () => {
       if (mutation) throw new Error('Сначала дождись завершения операции на сервере');
@@ -206,39 +250,39 @@ async function settingsScreen(frame) {
     })));
   } else {
     const token = input('Токен API', '', { type: 'password', required: true, autocomplete: 'off' });
-    const remember = el('input', { type: 'checkbox', disabled: !canRemember });
     frame.append(card(title('Подключить exaroton'), form(async () => {
-      account = await desktop.connect(token.value.trim(), remember.checked);
+      account = await desktop.connect(token.value.trim());
       token.value = '';
       connected = true;
       go('servers');
     }, label('Токен API exaroton', token),
-    el('label', { class: 'inline' }, remember,
-      canRemember ? 'Запомнить в системном хранилище' : 'Системное хранилище недоступно. Токен действует до выхода.'),
+    p('Токен сохраняется локально и удаляется при отключении аккаунта.', 'muted'),
     row(submit('Подключить'), button('Получить токен ↗', () => open('https://exaroton.com/account/'))))));
   }
   const appearance = getAppearance();
   const mode = select([['dark', 'Тёмная'], ['light', 'Светлая'], ['system', 'Как в системе']], appearance.mode);
   const accent = input('', appearance.accent, { type: 'color' });
-  const background = input('', appearance.background || (document.documentElement.dataset.theme === 'light' ? '#edf0f7' : '#171a24'), { type: 'color' });
+  const background = input('', appearance.background || defaultBackground(), { type: 'color' });
   function change(values) { localStorage.setItem('appearance', JSON.stringify({ ...getAppearance(), ...values })); applyAppearance(); }
-  mode.addEventListener('change', () => { change({ mode: mode.value }); if (!getAppearance().background) background.value = document.documentElement.dataset.theme === 'light' ? '#edf0f7' : '#171a24'; });
+  mode.addEventListener('change', () => { change({ mode: mode.value }); if (!getAppearance().background) background.value = defaultBackground(); });
   accent.addEventListener('input', () => change({ accent: accent.value }));
   background.addEventListener('input', () => change({ background: background.value }));
   frame.append(card(title('Внешний вид'), row(label('Тема', mode), label('Акцент', accent), label('Фон', background)),
-    el('hr'), button('Сбросить цвета', () => { localStorage.removeItem('appearance'); applyAppearance(); refresh(); })));
+    el('hr'), button('Сбросить цвета', () => { change({ accent: defaultAccent, background: '' }); refresh(); })));
 }
 
+const defaultAccent = '#2d81ff';
+const defaultBackground = () => document.documentElement.dataset.theme === 'light' ? '#f2f1ee' : '#121316';
 const systemTheme = matchMedia('(prefers-color-scheme: light)');
 function getAppearance() {
-  try { return { mode: 'dark', accent: '#6376d9', ...JSON.parse(localStorage.getItem('appearance')) }; }
-  catch { return { mode: 'dark', accent: '#6376d9' }; }
+  try { return { mode: 'dark', accent: defaultAccent, ...JSON.parse(localStorage.getItem('appearance')) }; }
+  catch { return { mode: 'dark', accent: defaultAccent }; }
 }
 function applyAppearance() {
   const { mode, accent, background } = getAppearance();
   const root = document.documentElement;
   root.dataset.theme = mode === 'system' ? (systemTheme.matches ? 'light' : 'dark') : mode;
-  const color = /^#[0-9a-f]{6}$/i.test(accent) ? accent : '#6376d9';
+  const color = /^#[0-9a-f]{6}$/i.test(accent) ? accent : defaultAccent;
   const [r, g, b] = color.slice(1).match(/../g).map(hex => {
     const channel = parseInt(hex, 16) / 255;
     return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
@@ -583,7 +627,13 @@ async function modsScreen(frame, s) {
   frame.append(card(p(s.software.name + ' · Minecraft ' + target.game + ' · /' + target.directory, 'muted'),
     form(() => find(0), row(search, submit('Найти'))), results),
   card(title('Файлы в /' + target.directory), installed, row(button('Обновить список', listInstalled),
-    button('Открыть папку', () => { page = 'files'; filePath = target.directory; render(); }))));
+    button('Открыть папку', () => {
+      page = 'files';
+      filePath = target.directory;
+      render(true, true);
+      main.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    }))));
   let request = 0;
   async function listInstalled() {
     installed.replaceChildren(p('Загрузка…', 'muted'));

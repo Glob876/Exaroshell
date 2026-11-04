@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog, clipboard } = require('electron');
 const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const WebSocket = require('ws');
@@ -10,9 +11,44 @@ let token = '';
 let socket;
 let reconnect;
 const workers = new Set();
-const tokenFile = () => path.join(app.getPath('userData'), 'token.bin');
-const secureStorage = () => safeStorage.isEncryptionAvailable() &&
-  (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text');
+const tokenFile = () => path.join(app.getPath('userData'), 'api-token');
+const legacyTokenFile = () => path.join(app.getPath('userData'), 'token.bin');
+const validToken = value => typeof value === 'string' && /^[!-~]{1,4096}$/.test(value);
+
+async function saveToken(value) {
+  await fs.mkdir(app.getPath('userData'), { recursive: true, mode: 0o700 });
+  const temporary = tokenFile() + '.' + randomUUID();
+  try {
+    await fs.writeFile(temporary, value, { mode: 0o600, flag: 'wx' });
+    await fs.rename(temporary, tokenFile());
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
+async function loadToken() {
+  try {
+    const value = await fs.readFile(tokenFile(), 'utf8');
+    return validToken(value) ? value : '';
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  // Earlier versions used Electron encryption. Read it once if available.
+  let legacy;
+  try {
+    legacy = await fs.readFile(legacyTokenFile());
+  } catch (error) {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  }
+  if (!safeStorage.isEncryptionAvailable()) return '';
+  let value;
+  try { value = safeStorage.decryptString(legacy); } catch { return ''; }
+  if (!validToken(value)) return '';
+  await saveToken(value);
+  await fs.rm(legacyTokenFile(), { force: true });
+  return value;
+}
 
 function run(payload) {
   return new Promise((resolve, reject) => {
@@ -111,20 +147,18 @@ function stream(id, channel, online) {
   connect();
 }
 
-ipcMain.handle('auth:state', () => ({ connected: Boolean(token), canRemember: secureStorage() }));
-ipcMain.handle('auth:connect', async (_event, value, remember) => {
-  if (typeof value !== 'string' || !/^[!-~]{1,4096}$/.test(value)) throw new Error('Неверный формат токена');
+ipcMain.handle('auth:state', () => ({ connected: Boolean(token) }));
+ipcMain.handle('auth:connect', async (_event, value) => {
+  if (!validToken(value)) throw new Error('Неверный формат токена');
   const account = await run({ kind: 'api', method: 'GET', path: '/account/', token: value });
-  if (remember && secureStorage()) {
-    await fs.writeFile(tokenFile(), safeStorage.encryptString(value), { mode: 0o600 });
-  } else {
-    await fs.rm(tokenFile(), { force: true });
-  }
+  await saveToken(value);
+  await fs.rm(legacyTokenFile(), { force: true });
   stopStream();
   token = value;
   return account;
 });
 ipcMain.handle('auth:disconnect', async () => {
+  await fs.rm(legacyTokenFile(), { force: true });
   await fs.rm(tokenFile(), { force: true });
   stopStream();
   token = '';
@@ -170,7 +204,7 @@ ipcMain.handle('file:download', async (_event, route, name) => {
 function openWindow() {
   window = new BrowserWindow({
     width: 1160, height: 780, minWidth: 700, minHeight: 520,
-    title: 'Exaroshell', icon: path.join(__dirname, 'icon.svg'), backgroundColor: '#161923',
+    title: 'Exaroshell', icon: path.join(__dirname, 'icon.svg'), backgroundColor: '#121316',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true },
   });
   window.removeMenu();
@@ -188,8 +222,8 @@ if (!app.requestSingleInstanceLock()) {
     window?.focus();
   });
   app.whenReady().then(async () => {
-    if (secureStorage()) {
-      try { token = safeStorage.decryptString(await fs.readFile(tokenFile())); } catch {}
+    try { token = await loadToken(); } catch (error) {
+      console.error('Не удалось прочитать локальный токен:', error.code ?? error.name);
     }
     openWindow();
     app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) openWindow(); });
