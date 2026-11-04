@@ -14,7 +14,7 @@
   --good: #71d5a2;
   --danger: #ff9b9b;
   --top-height: 64px;
-  font: 15px/1.5 system-ui, sans-serif;
+  font: 15px/1.5 Inter, "Noto Sans", system-ui, sans-serif;
 }
 :root[data-theme=light] {
   color-scheme: light;
