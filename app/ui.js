@@ -229,7 +229,7 @@ setInterval(async () => {
   polling = true;
   try {
     updateServer(await api(serverRoute(server)));
-  } catch {} finally { polling = false; }
+  } catch { /* keep the last known status if a poll fails */ } finally { polling = false; }
 }, 12000);
 
 async function mutate(action) {
@@ -294,8 +294,13 @@ function applyAppearance() {
 }
 systemTheme.addEventListener('change', applyAppearance);
 
+function asArray(value, message) {
+  if (!Array.isArray(value)) throw new Error(message);
+  return value;
+}
+
 async function serversScreen(frame) {
-  const results = await api('/servers/');
+  const results = asArray(await api('/servers/'), 'exaroton вернул некорректный список серверов');
   const create = button('Создать сервер', async () => {
     const name = input('Имя сервера');
     const type = select(['vanilla', 'fabric', 'forge', 'neoforge', 'paper', 'bedrock'].map(x => [x, x]));
@@ -438,12 +443,17 @@ async function logsScreen(frame, s) {
 function configEditor(frame, s, path) {
   return async () => {
     const route = fileRoute(s, 'config', path);
-    const options = await api(route);
+    const options = asArray(await api(route), 'Не удалось прочитать настройки файла');
     const fields = new Map();
     const controls = options.map(option => {
       let control;
       const values = option.options;
-      if (Array.isArray(values) && values.length) {
+      if (option.type === 'multiselect') {
+        const selected = new Set((Array.isArray(option.value) ? option.value : []).map(String));
+        control = el('select', { multiple: true },
+          (Array.isArray(values) ? values : []).map(value =>
+            el('option', { value: String(value), text: String(value), selected: selected.has(String(value)) })));
+      } else if (Array.isArray(values) && values.length) {
         control = select(values.map(value => [String(value), String(value)]), String(option.value));
       } else if (typeof option.value === 'boolean') {
         control = el('input', { type: 'checkbox', checked: option.value });
@@ -458,9 +468,12 @@ function configEditor(frame, s, path) {
       const changes = {};
       for (const [key, [previous, field]] of fields) {
         const value = field.type === 'checkbox' ? field.checked :
+          field.multiple ? [...field.selectedOptions].map(item => item.value) :
           field.type === 'number' ? field.valueAsNumber : field.value;
         if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('Введи значение для ' + key);
-        if (String(value) !== String(previous)) Object.defineProperty(changes, key, { value, enumerable: true });
+        const previousText = Array.isArray(previous) ? previous.map(String).join('\0') : String(previous);
+        const nextText = Array.isArray(value) ? value.map(String).join('\0') : String(value);
+        if (nextText !== previousText) Object.defineProperty(changes, key, { value, enumerable: true });
       }
       if (Object.keys(changes).length) await mutate(() => api(route, 'POST', changes));
       message('Настройки сохранены');
@@ -493,7 +506,7 @@ async function optionsScreen(frame, s) {
 
 async function softwareScreen(frame, s) {
   const filter = input('Поиск по названию, типу и версии', '', { className: 'grow', 'aria-label': 'Фильтр серверного ПО' });
-  const items = await api('/software');
+  const items = asArray(await api('/software'), 'exaroton вернул некорректный список ПО');
   const results = el('div');
   let limit = 40;
   function show() {
@@ -524,7 +537,7 @@ async function softwareScreen(frame, s) {
 }
 
 async function playersScreen(frame, s) {
-  const lists = await api(serverRoute(s, 'playerlists/'));
+  const lists = asArray(await api(serverRoute(s, 'playerlists/')), 'Не удалось прочитать списки игроков');
   const listSelect = select(lists.map(item => [key(item), item.label ?? key(item)]));
   const content = el('div');
   if (!lists.length) return frame.append(card(p('На этом сервере нет доступных списков.')));
@@ -534,7 +547,7 @@ async function playersScreen(frame, s) {
     const route = serverRoute(s, 'playerlists/' + enc(listSelect.value) + '/');
     content.replaceChildren(p('Загрузка…', 'muted'));
     try {
-      const items = await api(route);
+      const items = asArray(await api(route), 'Не удалось прочитать записи списка');
       if (request !== generation) return;
       const player = input('Имя игрока или запись', '', { required: true, 'aria-label': 'Новая запись' });
       content.replaceChildren(form(async () => {
@@ -582,8 +595,8 @@ async function filesScreen(frame, s) {
     if (frame === view) refresh();
   }));
   const listing = card(title('/' + path), actions);
-  const entries = [...(info.children ?? [])].sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) ||
-    a.name.localeCompare(b.name));
+  const entries = [...asArray(info.children ?? [], 'Не удалось прочитать каталог')].sort((a, b) =>
+    Number(b.isDirectory) - Number(a.isDirectory) || String(a.name ?? '').localeCompare(String(b.name ?? '')));
   for (const item of entries) {
     const itemPath = path ? path + '/' + item.name : item.name;
     const destination = fileRoute(s, 'data', itemPath);
@@ -639,7 +652,8 @@ async function modsScreen(frame, s) {
     installed.replaceChildren(p('Загрузка…', 'muted'));
     try {
       const info = await api(fileRoute(s, 'info', target.directory));
-      const names = (info.children ?? []).filter(item => !item.isDirectory && /\.jar$/i.test(item.name)).map(item => item.name);
+      const names = asArray(info.children ?? [], 'Не удалось прочитать каталог')
+        .filter(item => !item.isDirectory && /\.jar$/i.test(item.name)).map(item => item.name);
       installed.replaceChildren(names.length ? el('ul', {}, names.map(name => el('li', { text: name }))) : p('JAR-файлов нет.', 'muted'));
     } catch (error) {
       installed.replaceChildren(p(errorText(error), 'error'));
@@ -671,7 +685,7 @@ async function modsScreen(frame, s) {
           done.push(file.filename);
         }
       } catch (error) {
-        if (done.length) throw new Error('Обработано: ' + done.join(', ') + '. ' + errorText(error));
+        if (done.length) throw new Error('Обработано: ' + done.join(', ') + '. ' + errorText(error), { cause: error });
         throw error;
       } finally { await listInstalled(); }
     });
@@ -683,7 +697,8 @@ async function modsScreen(frame, s) {
     try {
       const data = await desktop.modrinth(ModCatalog.searchPath(query, target, offset));
       if (request !== sequence) return;
-      results.replaceChildren(...data.hits.map(hit => el('div', { class: 'entry' },
+      const hits = asArray(data?.hits, 'Modrinth вернул некорректный результат поиска');
+      results.replaceChildren(...hits.map(hit => el('div', { class: 'entry' },
         el('div', { class: 'row spread' }, el('strong', { text: hit.title, class: 'grow' }),
           button('Страница ↗', () => open('https://modrinth.com/' + enc(hit.project_type) + '/' + enc(hit.slug))),
           button('Выбрать версию', () => install(hit), 'primary')),
@@ -691,7 +706,7 @@ async function modsScreen(frame, s) {
       if (!data.hits.length) results.append(p('Ничего не найдено.', 'muted'));
       results.append(row(
         button('Назад', () => find(offset - 12, query), '', offset === 0),
-        button('Дальше', () => find(offset + 12, query), '', offset + 12 >= data.total_hits)));
+        button('Дальше', () => find(offset + 12, query), '', offset + 12 >= (data.total_hits ?? 0))));
     } catch (error) {
       if (request === sequence) results.replaceChildren(p(errorText(error), 'error'));
     }
@@ -707,7 +722,7 @@ async function billingScreen(frame) {
   }
   frame.append(card(title(result.name), p(result.credits + ' кредитов · лимит серверов ' + result.maxServers),
     row(button('Обновить', refresh), button('Платежи на exaroton ↗', () => open('https://exaroton.com/credits/')))));
-  const pools = await api('/billing/pools/');
+  const pools = asArray(await api('/billing/pools/'), 'Не удалось прочитать общие пулы');
   const listing = card(title('Общие пулы'));
   if (!pools.length) listing.append(p('Нет общих пулов.', 'muted'));
   for (const pool of pools) {
@@ -734,6 +749,10 @@ const screens = {
 
 async function start() {
   applyAppearance();
+  if (!desktop) {
+    main.replaceChildren(p('Не удалось загрузить модуль приложения.', 'error'));
+    return;
+  }
   try {
     connected = (await desktop.auth()).connected;
     if (connected) account = await api('/account/');

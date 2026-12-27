@@ -1,42 +1,99 @@
 # Exaroshell
 
-Неофициальное приложение для управления Minecraft-серверами exaroton. Интерфейс написан на Electron, а запросы к HTTP API, передача файлов и проверка JAR выполняются в Rust.
+Unofficial desktop panel for [exaroton](https://exaroton.com/) Minecraft servers. The interface is an Electron app. HTTP API calls, file transfers, and JAR checks run in a small Rust helper.
 
-- Серверы, запуск и остановка, консоль, журнал, статистика памяти и времени тика.
-- Настройки RAM и MOTD, серверное ПО, списки игроков и редактор файлов.
-- Поиск модов и плагинов в Modrinth, выбор версии и установка обязательных зависимостей.
-- Светлая, тёмная и системная темы, настройка акцента и фона.
-- Баланс и общие пулы кредитов. Резервные копии, платежи и управление общим доступом открываются на сайте exaroton.
+[![CI](https://github.com/Glob876/Exaroshell/actions/workflows/ci.yml/badge.svg)](https://github.com/Glob876/Exaroshell/actions/workflows/ci.yml)
 
-## Запуск из исходников
+The UI language is Russian.
 
-Нужны Rust с Cargo и Node.js с npm. Сборка и установка проверяются на Linux.
+## Features
+
+- List servers, start and stop them, and follow status changes.
+- Live console, log viewer, memory use, and tick time.
+- RAM and MOTD settings, server software, player lists, and a file editor.
+- Search Modrinth for mods and plugins, pick a version, and install required dependencies.
+- Light, dark, and system themes, plus accent and background colors.
+- Credit balance and shared credit pools. Backups, payments, and shared access open on the exaroton website.
+
+![Connect screen](docs/connect.png)
+
+The screenshots below use the real interface with mock account data. They do not contain a real API token.
+
+![Server list](docs/servers.png)
+
+![Server overview](docs/overview.png)
+
+## Requirements
+
+- Linux (the install script and day-to-day checks target Linux)
+- Node.js **22.12.0 or newer** and npm (see [`.nvmrc`](.nvmrc))
+- Rust **1.88 or newer** with Cargo, rustfmt, and Clippy (see [`rust-toolchain.toml`](rust-toolchain.toml))
+- An [exaroton API token](https://exaroton.com/account/) to manage servers
+
+JavaScript dependencies are locked in `package-lock.json`. Rust dependencies are locked in `Cargo.lock`.
+
+## Install
 
 ```sh
+git clone https://github.com/Glob876/Exaroshell.git
+cd Exaroshell
 npm ci
+```
+
+`npm ci` installs Electron and downloads the Electron binary through the `postinstall` script.
+
+## Configuration
+
+Exaroshell does not read the token from the environment or from a committed file.
+
+1. Start the app.
+2. Open **Приложение**.
+3. Paste the API token from [exaroton account settings](https://exaroton.com/account/).
+
+After a successful check, the token is stored in `api-token` in the Electron user data directory (on Linux, `~/.config/Exaroshell/api-token`). The file is written with mode `0600`. It is **not encrypted**. **Отключить** deletes the file.
+
+Do not commit tokens, `.env` files, or copies of `api-token`. `.gitignore` already excludes `.env` files.
+
+## Run
+
+```sh
 npm start
 ```
 
-В приложении открой **Приложение** и введи токен API из [настроек аккаунта exaroton](https://exaroton.com/account/). После подключения токен сохраняется в файле `api-token` в профиле приложения без шифрования. На Linux файл доступен только текущему пользователю. Кнопка «Отключить» удаляет его.
+That builds the debug Rust helper (`cargo build --locked`) and launches Electron. The first launch needs a display.
 
-## Установка для пользователя Linux
+To install a desktop launcher for the current Linux user:
 
 ```sh
 ./scripts/install-linux.sh
 ```
 
-Приложение появится в меню. Повторный запуск скрипта обновляет установленную копию. Настройки приложения хранятся отдельно.
+The script builds a release helper, copies the app under `$XDG_DATA_HOME/exaroshell` (default `~/.local/share/exaroshell`), and adds a menu entry. Re-running it updates the installed copy. App settings stay in the Electron profile.
 
 ## Modrinth
 
-Поддерживаются Fabric, Forge, NeoForge, Quilt, Paper, Purpur и Spigot. Для установки останови сервер. Exaroshell скачивает JAR напрямую с CDN Modrinth, сверяет размер и SHA-512 и загружает в папку `mods` или `plugins`. JAR с совпадающим именем и содержимым пропускается, а при разном содержимом приложение останавливает установку. При частичном сбое можно запустить тот же план снова. Размер одного файла ограничен 64 МиБ. Загрузка файлов недоступна на бесплатном пробном сервере exaroton.
+Supported software: Fabric, Forge, NeoForge, Quilt, Paper, Purpur, and Spigot. Stop the server before installing. Exaroshell downloads JARs from the Modrinth CDN, checks size and SHA-512, and uploads them to `mods` or `plugins`. A JAR with the same name and content is skipped. A different file with the same name stops the install. After a partial failure, the same plan can be run again. Each file is limited to 64 MiB. File uploads are unavailable on the free exaroton trial server.
 
-Встроенный установщик обрабатывает отдельные JAR, включая обязательные зависимости, объявленные в Modrinth. Архивы сборок и проверка совместимости со всеми ранее установленными модами не поддерживаются.
+The installer handles individual JARs, including required dependencies declared on Modrinth. Modpack archives and a full compatibility check against every already installed mod are out of scope.
 
-[API exaroton](https://developers.exaroton.com/) · [API Modrinth](https://docs.modrinth.com/api/)
+[exaroton API](https://developers.exaroton.com/) · [Modrinth API](https://docs.modrinth.com/api/)
 
-## Лицензия
+## Development
+
+```sh
+npm ci
+npm run lint    # ESLint
+npm run check   # rustfmt, Clippy, JS syntax, ESLint
+npm run build   # cargo build --locked
+npm start
+```
+
+There is no automated GUI test suite. `npm run check` is the local equivalent of CI.
+
+GitHub Actions runs on every push and pull request: `npm ci`, lint, `npm run check`, and `npm run build`.
+
+## License
 
 [GNU General Public License v3.0 only](LICENSE).
 
-Иконки интерфейса взяты из [Lucide](https://lucide.dev/). Условия лицензии и исходная версия указаны в [уведомлении Lucide](app/lucide-license.txt).
+Interface icons come from [Lucide](https://lucide.dev/). License terms and the source revision are in the [Lucide notice](app/lucide-license.txt).

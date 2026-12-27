@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog, clipboard } = r
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 const path = require('node:path');
 const WebSocket = require('ws');
 
@@ -14,13 +15,17 @@ const workers = new Set();
 const tokenFile = () => path.join(app.getPath('userData'), 'api-token');
 const legacyTokenFile = () => path.join(app.getPath('userData'), 'token.bin');
 const validToken = value => typeof value === 'string' && /^[!-~]{1,4096}$/.test(value);
+const API_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE']);
+const API_MODES = new Set(['directory', 'text_write', 'text_read']);
 
 async function saveToken(value) {
   await fs.mkdir(app.getPath('userData'), { recursive: true, mode: 0o700 });
   const temporary = tokenFile() + '.' + randomUUID();
   try {
     await fs.writeFile(temporary, value, { mode: 0o600, flag: 'wx' });
+    await fs.chmod(temporary, 0o600);
     await fs.rename(temporary, tokenFile());
+    await fs.chmod(tokenFile(), 0o600);
   } finally {
     await fs.rm(temporary, { force: true });
   }
@@ -28,7 +33,7 @@ async function saveToken(value) {
 
 async function loadToken() {
   try {
-    const value = await fs.readFile(tokenFile(), 'utf8');
+    const value = (await fs.readFile(tokenFile(), 'utf8')).trim();
     return validToken(value) ? value : '';
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
@@ -50,41 +55,72 @@ async function loadToken() {
   return value;
 }
 
+function helperPath() {
+  const binary = process.platform === 'win32' ? 'exaroshell-core.exe' : 'exaroshell-core';
+  if (app.isPackaged) return path.join(process.resourcesPath, binary);
+  const debug = path.join(__dirname, '..', 'target', 'debug', binary);
+  const release = path.join(__dirname, '..', 'target', 'release', binary);
+  if (fsSync.existsSync(debug)) return debug;
+  return release;
+}
+
 function run(payload) {
   return new Promise((resolve, reject) => {
-    const binary = process.platform === 'win32' ? 'exaroshell-core.exe' : 'exaroshell-core';
-    const binaryPath = app.isPackaged
-      ? path.join(process.resourcesPath, binary)
-      : path.join(__dirname, '..', 'target', 'debug', binary);
+    const binaryPath = helperPath();
     const child = spawn(binaryPath, [], {
-      stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
     workers.add(child);
     const chunks = [];
+    const errChunks = [];
     let size = 0;
-    child.on('error', reject);
-    child.stdin.on('error', reject);
+    let errSize = 0;
+    let settled = false;
+    const finish = (error, data) => {
+      if (settled) return;
+      settled = true;
+      workers.delete(child);
+      if (error) reject(error);
+      else resolve(data);
+    };
+    child.on('error', error => {
+      finish(new Error(error.code === 'ENOENT'
+        ? 'Не найден модуль exaroshell-core. Собери его командой cargo build --locked'
+        : error.message));
+    });
+    child.stdin.on('error', error => finish(error));
     child.stdout.on('data', chunk => {
       size += chunk.length;
       if (size > 80 * 1024 * 1024) {
         child.kill();
-        reject(new Error('Ответ слишком большой'));
+        finish(new Error('Ответ слишком большой'));
       } else {
         chunks.push(chunk);
       }
     });
+    child.stderr.on('data', chunk => {
+      if (errSize >= 8192) return;
+      errSize += chunk.length;
+      errChunks.push(chunk);
+    });
     child.on('close', code => {
-      workers.delete(child);
-      if (code !== 0) return reject(new Error('Модуль Rust завершился с ошибкой'));
+      if (code !== 0) {
+        const detail = Buffer.concat(errChunks).toString('utf8').trim();
+        return finish(new Error(detail || 'Модуль Rust завершился с ошибкой'));
+      }
       try {
         const reply = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        if (!reply.ok) return reject(new Error(reply.error));
-        resolve(reply.data);
+        if (!reply.ok) return finish(new Error(reply.error || 'Ошибка модуля Rust'));
+        finish(null, reply.data);
       } catch (error) {
-        reject(error);
+        finish(error);
       }
     });
-    child.stdin.end(JSON.stringify(payload));
+    try {
+      child.stdin.end(JSON.stringify(payload));
+    } catch (error) {
+      finish(error);
+    }
   });
 }
 
@@ -149,6 +185,7 @@ function stream(id, channel, online) {
 
 ipcMain.handle('auth:state', () => ({ connected: Boolean(token) }));
 ipcMain.handle('auth:connect', async (_event, value) => {
+  value = typeof value === 'string' ? value.trim() : '';
   if (!validToken(value)) throw new Error('Неверный формат токена');
   const account = await run({ kind: 'api', method: 'GET', path: '/account/', token: value });
   await saveToken(value);
@@ -163,13 +200,28 @@ ipcMain.handle('auth:disconnect', async () => {
   stopStream();
   token = '';
 });
-ipcMain.handle('api', (_event, method, route, body, mode) => authenticated({
-  kind: 'api', method, path: route, body, mode,
-}));
-ipcMain.handle('modrinth', (_event, route) => run({ kind: 'modrinth', path: route }));
-ipcMain.handle('install', (_event, server, directory, file) =>
-  authenticated({ kind: 'install', server, directory, file }));
-ipcMain.handle('stream', (_event, id, channel, online) => stream(id, channel, online));
+ipcMain.handle('api', (_event, method, route, body, mode) => {
+  if (!API_METHODS.has(method) || typeof route !== 'string') {
+    throw new Error('Неверный запрос API');
+  }
+  if (mode != null && !API_MODES.has(mode)) throw new Error('Неверный режим API');
+  return authenticated({ kind: 'api', method, path: route, body, mode });
+});
+ipcMain.handle('modrinth', (_event, route) => {
+  if (typeof route !== 'string') throw new Error('Неверный запрос Modrinth');
+  return run({ kind: 'modrinth', path: route });
+});
+ipcMain.handle('install', (_event, server, directory, file) => {
+  if (typeof server !== 'string' || typeof directory !== 'string' || !file || typeof file !== 'object') {
+    throw new Error('Неверный запрос установки');
+  }
+  return authenticated({ kind: 'install', server, directory, file });
+});
+ipcMain.handle('stream', (_event, id, channel, online) => {
+  if (id != null && typeof id !== 'string') throw new Error('Неверный ID сервера');
+  if (channel != null && typeof channel !== 'string') throw new Error('Неверный канал потока');
+  return stream(id, channel, Boolean(online));
+});
 ipcMain.handle('clipboard', (_event, value) => clipboard.writeText(String(value)));
 ipcMain.handle('external', (_event, value) => {
   const url = new URL(value);
@@ -180,6 +232,7 @@ ipcMain.handle('external', (_event, value) => {
   return shell.openExternal(url.href);
 });
 ipcMain.handle('file:upload', async (_event, route) => {
+  if (typeof route !== 'string') throw new Error('Неверный путь файла');
   const selection = await dialog.showOpenDialog(window, { properties: ['openFile'] });
   if (selection.canceled) return false;
   const local = selection.filePaths[0];
@@ -195,8 +248,9 @@ ipcMain.handle('file:upload', async (_event, route) => {
   return true;
 });
 ipcMain.handle('file:download', async (_event, route, name) => {
+  if (typeof route !== 'string' || typeof name !== 'string') throw new Error('Неверный путь файла');
   const choice = await dialog.showSaveDialog(window, { defaultPath: path.basename(name) });
-  if (choice.canceled) return false;
+  if (choice.canceled || !choice.filePath) return false;
   await authenticated({ kind: 'download', path: route, local: choice.filePath });
   return true;
 });
@@ -227,6 +281,9 @@ if (!app.requestSingleInstanceLock()) {
     }
     openWindow();
     app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) openWindow(); });
+  }).catch(error => {
+    console.error('Не удалось запустить приложение:', error?.code ?? error?.name ?? error);
+    app.quit();
   });
 }
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

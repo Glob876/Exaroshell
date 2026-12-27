@@ -38,16 +38,19 @@ const ModCatalog = (() => {
     const data = await api('/project/' + encodeURIComponent(project) + '/version?' + query({
       game_versions: JSON.stringify([game]), loaders: JSON.stringify(loaders),
     }));
+    if (!Array.isArray(data)) throw new Error('Modrinth вернул некорректный список версий');
     return data.filter(version => isCompatible(version, game, loaders) && jar(version));
   }
 
   function jar(version) {
-    const jars = version.files.filter(file => file.filename.toLowerCase().endsWith('.jar'));
+    const files = Array.isArray(version?.files) ? version.files : [];
+    const jars = files.filter(file => file.filename?.toLowerCase().endsWith('.jar'));
     return jars.find(file => file.primary) ?? jars[0];
   }
 
   function isCompatible(version, game, loaders) {
-    return version.game_versions.includes(game) && version.loaders.some(loader => loaders.includes(loader));
+    return (version.game_versions ?? []).includes(game) &&
+      (version.loaders ?? []).some(loader => loaders.includes(loader));
   }
 
   async function plan(api, root, settings) {

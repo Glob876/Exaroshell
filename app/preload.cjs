@@ -16,5 +16,9 @@ contextBridge.exposeInMainWorld('desktop', {
   copy: invoke('clipboard'),
   upload: invoke('file:upload'),
   download: invoke('file:download'),
-  onStream: callback => { ipcRenderer.on('stream:event', (_event, message) => callback(message)); },
+  onStream: callback => {
+    ipcRenderer.on('stream:event', (_event, message) => {
+      try { callback(message); } catch { /* renderer handles stream errors in the UI */ }
+    });
+  },
 });
