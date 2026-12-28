@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use reqwest::{
     Method, StatusCode, Url,
     blocking::{Body, Client, Response},
@@ -17,6 +17,8 @@ use std::{
 const EXAROTON: &str = "https://api.exaroton.com/v1";
 const MODRINTH: &str = "https://api.modrinth.com/v2";
 const MAX_BUFFER: u64 = 64 * 1024 * 1024;
+const MAX_DOWNLOAD: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_REQUEST: u64 = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -166,7 +168,7 @@ fn install(
         "{EXAROTON}/servers/{server}/files/data/{directory}/"
     ))?;
     url.path_segments_mut()
-        .unwrap()
+        .map_err(|_| anyhow!("Неверный путь API"))?
         .pop_if_empty()
         .push(&file.filename)
         .push("");
@@ -255,7 +257,12 @@ fn execute(request: Request) -> Result<Value> {
         }
         Request::Upload { token, path, local } => {
             let file = File::open(local)?;
-            ensure!(file.metadata()?.is_file(), "Ожидался обычный файл");
+            let metadata = file.metadata()?;
+            ensure!(metadata.is_file(), "Ожидался обычный файл");
+            ensure!(
+                metadata.len() <= MAX_DOWNLOAD,
+                "Файл превышает лимит размера"
+            );
             exa_json(
                 client
                     .put(transfer_path(&path)?)
@@ -279,7 +286,8 @@ fn execute(request: Request) -> Result<Value> {
                     .write(true)
                     .create_new(true)
                     .open(&temporary)?;
-                io::copy(&mut response, &mut output)?;
+                let copied = io::copy(&mut (&mut response).take(MAX_DOWNLOAD + 1), &mut output)?;
+                ensure!(copied <= MAX_DOWNLOAD, "Файл превышает лимит размера");
                 drop(output);
                 std::fs::rename(&temporary, target)?;
                 Ok(())
@@ -301,7 +309,17 @@ fn execute(request: Request) -> Result<Value> {
 
 fn main() {
     let result = (|| -> Result<Value> {
-        let request = serde_json::from_reader(io::stdin().lock()).context("Некорректный запрос")?;
+        let mut input = Vec::new();
+        io::stdin()
+            .lock()
+            .take(MAX_REQUEST + 1)
+            .read_to_end(&mut input)
+            .context("Некорректный запрос")?;
+        ensure!(
+            input.len() as u64 <= MAX_REQUEST,
+            "Запрос превышает лимит размера"
+        );
+        let request = serde_json::from_slice(&input).context("Некорректный запрос")?;
         execute(request)
     })();
     let response = match result {

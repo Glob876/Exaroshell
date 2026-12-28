@@ -4,15 +4,23 @@
   "private": true,
   "license": "GPL-3.0-only",
   "main": "app/main.cjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
+    "postinstall": "node node_modules/electron/install.js",
     "build": "cargo build --locked",
     "start": "npm run build && electron .",
-    "check": "cargo fmt --check && cargo clippy --locked -- -D warnings && node --check app/main.cjs && node --check app/preload.cjs && node --check app/mods.js && node --check app/ui.js"
+    "lint": "eslint app eslint.config.mjs",
+    "check": "cargo fmt --check && cargo clippy --locked -- -D warnings && node --check app/main.cjs && node --check app/preload.cjs && node --check app/mods.js && node --check app/ui.js && npm run lint"
   },
   "devDependencies": {
-    "electron": "44.9.0"
+    "@eslint/js": "^10.0.1",
+    "electron": "44.13.3",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   }
 }

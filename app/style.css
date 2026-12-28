@@ -90,6 +90,7 @@ button:disabled { opacity: .52; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 main:focus-visible { outline-offset: -3px; }
 input, select, textarea { padding: 8px 10px; min-width: 0; max-width: 100%; }
+select[multiple] { min-height: 7.5em; }
 input[type=color] { padding: 3px; width: 44px; height: 36px; }
 input[type=checkbox] { width: 16px; height: 16px; }
 textarea { width: 100%; min-height: 260px; resize: vertical; font-family: monospace; }
